@@ -4,7 +4,7 @@
 #   - Run it by hand (Actions -> Windows installer -> Run workflow), or push a branch that changes
 #     the Windows packaging: the MSI and portable ZIP are attached to the run as an artifact.
 #   - Push a version tag (v0.23.1, matching [workspace.package] version in Cargo.toml): it also
-#     publishes them as a GitHub Release, which the app's updater reads (UPDATE_APP in
+#     builds the Linux .deb and publishes everything as one GitHub Release, which the app's updater reads (UPDATE_APP in
 #     crates/ui-egui/src/lib.rs looks only at this repository's releases).
 #
 # Unsigned unless signing secrets are set (see packaging/windows/sign.ps1): Windows SmartScreen will
@@ -104,11 +104,80 @@ jobs:
             dist/release/*-portable.zip
           if-no-files-found: error
 
+  # The Linux .deb (Debian 12+, Ubuntu 22.04+, PR7-OS) and a plain .tar.gz, from the repo's own
+  # packaging/linux/package.sh. Built on Ubuntu 22.04 (glibc 2.35) so it runs on newer systems.
+  linux:
+    name: Linux (.deb, x86_64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    env:
+      PHOTOCRAFT_MAINTAINER: "Paragon <paragon-photo@users.noreply.github.com>"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev desktop-file-utils
+
+      - name: Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          shared-key: linux-x64-release
+
+      # nfpm builds the .deb; `go install` at a pinned version is checked against Go's checksum database.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: nfpm
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build and package
+        run: packaging/linux/package.sh --formats "deb tar"
+
+      # Install the .deb as a user would and run both programs, so a broken package fails here.
+      - name: Install and run the .deb
+        run: |
+          sudo apt-get install -y ./dist/release/*.deb
+          paragon-photo-cli --version
+          paragon-photo --version
+          test -f /usr/share/applications/io.github.aryez.paragonphoto.desktop
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: paragon-photo-linux-x86_64
+          path: |
+            dist/release/*.deb
+            dist/release/*.tar.gz
+          if-no-files-found: error
+
+  # One release with every file, only once both builds passed (a v* tag).
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [msi, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = Get-ChildItem dist/release -File | Where-Object { $_.Name -like '*.msi' -or $_.Name -like '*-portable.zip' } | ForEach-Object FullName
-          gh release create $env:GITHUB_REF_NAME @files --title "Paragon Photo $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes "Windows installer (.msi) and portable ZIP for x64. Unsigned: Windows SmartScreen may warn on first run (More info, Run anyway)."
+          ls -l files
+          gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" \
+            --title "Paragon Photo ${GITHUB_REF_NAME#v}" \
+            --notes "Windows: the installer (.msi) and a portable ZIP for x64. Unsigned: Windows SmartScreen may warn on first run (More info, Run anyway).
+          Linux: the .deb for Debian 12+, Ubuntu 22.04+ and PR7-OS (sudo apt install ./paragon-photo-*-linux-x86_64.deb), and a .tar.gz."
