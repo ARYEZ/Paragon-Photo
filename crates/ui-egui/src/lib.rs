@@ -56,6 +56,7 @@ pub(crate) mod last_brush;
 pub mod levels_clipping;
 pub mod links;
 pub mod memory_warning;
+pub mod family_finish;
 pub mod menu_catalog;
 pub mod menus;
 mod modifier_keys;
@@ -406,6 +407,8 @@ pub struct PhotocraftApp {
     pub(crate) notices_live: notices::Live,
     /// The low-memory warning's schedule and state (`memory_warning`).
     pub(crate) low_memory: memory_warning::Watch,
+    /// The Paragon family's finish, followed every couple of seconds (`family_finish`).
+    pub(crate) family_finish: family_finish::Watch,
     /// Screen rect of the main canvas last frame (for overlays and the navigator).
     pub last_canvas_rect: egui::Rect,
     /// The egui layer the main canvas was drawn on last frame: preset drops target it.
