@@ -162,12 +162,17 @@ jobs:
           if-no-files-found: error
 
   # One release with every file, only once both builds passed (a v* tag).
+  # A claude/release-* branch may only fill a release you already made for this version (when a tag's own run
+  # couldn't): it never creates one.
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/claude/release-')
     needs: [msi, linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
       - uses: actions/download-artifact@v4
         with:
           path: files
@@ -177,12 +182,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l files
+          VERSION=$(awk '/^\[/ { p = ($0 == "[workspace.package]"); next } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }' src/Cargo.toml)
+          TAG="v$VERSION"
+          [ "$GITHUB_REF_TYPE" = tag ] && TAG="$GITHUB_REF_NAME"
           # A release made by hand for this tag (GitHub's Draft a new release) gets the files; otherwise make one.
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --clobber
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" files/* --repo "$GITHUB_REPOSITORY" --clobber
             exit 0
           fi
-          gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" \
-            --title "Paragon Photo ${GITHUB_REF_NAME#v}" \
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::No release $TAG to fill: a branch never creates one (push the tag $TAG)"; exit 1
+          fi
+          gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" \
+            --title "Paragon Photo ${TAG#v}" \
             --notes "Windows: the installer (.msi) and a portable ZIP for x64. Unsigned: Windows SmartScreen may warn on first run (More info, Run anyway).
           Linux: the .deb for Debian 12+, Ubuntu 22.04+ and PR7-OS (sudo apt install ./paragon-photo-*-linux-x86_64.deb), and a .tar.gz."
