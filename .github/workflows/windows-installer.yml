@@ -177,6 +177,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l files
+          # A release made by hand for this tag (GitHub's Draft a new release) gets the files; otherwise make one.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" \
             --title "Paragon Photo ${GITHUB_REF_NAME#v}" \
             --notes "Windows: the installer (.msi) and a portable ZIP for x64. Unsigned: Windows SmartScreen may warn on first run (More info, Run anyway).
